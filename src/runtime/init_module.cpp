@@ -31,9 +31,7 @@ extern "C" LEAN_EXPORT void lean_initialize_runtime_module() {
     initialize_object();
 #ifndef LEAN_SPACETIMEDB
     initialize_io();
-#endif
     initialize_thread();
-#ifndef LEAN_SPACETIMEDB
     initialize_mutex();
     initialize_process();
     initialize_stack_overflow();
@@ -49,9 +47,7 @@ void finalize_runtime_module() {
     finalize_stack_overflow();
     finalize_process();
     finalize_mutex();
-#endif
     finalize_thread();
-#ifndef LEAN_SPACETIMEDB
     finalize_io();
 #endif
     finalize_object();
