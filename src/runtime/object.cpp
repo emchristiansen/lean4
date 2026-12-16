@@ -185,6 +185,10 @@ static void lean_panic_print_backtrace(bool force_stderr) {
 
 // Morally, `{msg, size}` is an `std::string_view`.
 static void lean_panic_impl(char const * msg, size_t size, bool force_stderr = false) {
+#ifdef LEAN_SPACETIMEDB
+    // Fail the reducer without invoking host diagnostics or process exit.
+    __builtin_trap();
+#else
     if (g_panic_messages) {
         panic_eprintln(msg, size, force_stderr);
         lean_panic_print_backtrace(force_stderr);
@@ -194,6 +198,7 @@ static void lean_panic_impl(char const * msg, size_t size, bool force_stderr = f
     if (g_exit_on_panic) {
         std::exit(1);
     }
+#endif
 }
 
 extern "C" LEAN_EXPORT void lean_panic(char const * msg, bool force_stderr = false) {
@@ -2984,6 +2989,10 @@ void finalize_object() {
 }
 
 void lock_simple_atomic(std::atomic<int>& lock) {
+#ifdef LEAN_SPACETIMEDB
+    // No other thread can release this lock if initialization reenters.
+    if (lock.exchange(1) != 0) __builtin_trap();
+#else
     while (true) {
         lock.wait(1);
         int should = 0;
@@ -2991,11 +3000,14 @@ void lock_simple_atomic(std::atomic<int>& lock) {
             break;
         }
     }
+#endif
 }
 
 void unlock_simple_atomic(std::atomic<int>& lock) {
     lock.store(0);
+#ifndef LEAN_SPACETIMEDB
     lock.notify_one();
+#endif
 }
 
 extern "C" LEAN_EXPORT lean_object* lean_obj_once_cold(lean_object** loc, lean_once_cell_t* tok, lean_object* (*init)(void)) {
