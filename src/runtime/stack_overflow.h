@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Author: Sebastian Ullrich
 */
 #pragma once
+#ifndef LEAN_SPACETIMEDB
 #ifndef LEAN_WINDOWS
 #include <csignal>
 #endif
@@ -23,3 +24,4 @@ public:
 void initialize_stack_overflow();
 void finalize_stack_overflow();
 }
+#endif
