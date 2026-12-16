@@ -162,6 +162,10 @@ static void print_backtrace(bool force_stderr) {
 
 // Morally, `{msg, size}` is an `std::string_view`.
 static void lean_panic_impl(char const * msg, size_t size, bool force_stderr = false) {
+#ifdef LEAN_SPACETIMEDB
+    // Fail the reducer without invoking host diagnostics or process exit.
+    __builtin_trap();
+#else
     if (g_panic_messages) {
         panic_eprintln(msg, size, force_stderr);
 #if LEAN_SUPPORTS_BACKTRACE
@@ -177,6 +181,7 @@ static void lean_panic_impl(char const * msg, size_t size, bool force_stderr = f
     if (g_exit_on_panic) {
         std::exit(1);
     }
+#endif
 }
 
 extern "C" LEAN_EXPORT void lean_panic(char const * msg, bool force_stderr = false) {
