@@ -2766,6 +2766,10 @@ void finalize_object() {
 }
 
 void lock_simple_atomic(std::atomic<int>& lock) {
+#ifdef LEAN_SPACETIMEDB
+    // No other thread can release this lock if initialization reenters.
+    if (lock.exchange(1) != 0) __builtin_trap();
+#else
     while (true) {
         lock.wait(1);
         int should = 0;
@@ -2773,11 +2777,14 @@ void lock_simple_atomic(std::atomic<int>& lock) {
             break;
         }
     }
+#endif
 }
 
 void unlock_simple_atomic(std::atomic<int>& lock) {
     lock.store(0);
+#ifndef LEAN_SPACETIMEDB
     lock.notify_one();
+#endif
 }
 
 extern "C" LEAN_EXPORT lean_object* lean_obj_once_cold(lean_object** loc, lean_once_cell_t* tok, lean_object* (*init)(void)) {
