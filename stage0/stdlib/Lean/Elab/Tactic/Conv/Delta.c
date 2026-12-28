@@ -32,7 +32,7 @@ uint8_t lean_name_eq(lean_object*, lean_object*);
 lean_object* l_Lean_Elab_Tactic_Conv_getLhs___redArg(lean_object*, lean_object*, lean_object*, lean_object*, lean_object*);
 uint8_t l_Lean_Expr_hasMVar(lean_object*);
 lean_object* lean_st_ref_get(lean_object*);
-lean_object* l_Lean_instantiateMVarsCore(lean_object*, lean_object*);
+lean_object* l_Lean_instantiateExprMVars___at___00Lean_instantiateMVarsCore_spec__0(lean_object*, lean_object*);
 lean_object* lean_st_ref_take(lean_object*);
 lean_object* lean_st_ref_put(lean_object*, lean_object*);
 lean_object* l_Lean_Meta_deltaExpand(lean_object*, lean_object*, uint8_t, lean_object*, lean_object*);
@@ -121,7 +121,7 @@ v___x_6_ = lean_st_ref_get(v___y_2_);
 v_mctx_7_ = lean_ctor_get(v___x_6_, 0);
 lean_inc_ref(v_mctx_7_);
 lean_dec(v___x_6_);
-v___x_8_ = l_Lean_instantiateMVarsCore(v_mctx_7_, v_e_1_);
+v___x_8_ = l_Lean_instantiateExprMVars___at___00Lean_instantiateMVarsCore_spec__0(v_e_1_, v_mctx_7_);
 v_fst_9_ = lean_ctor_get(v___x_8_, 0);
 lean_inc(v_fst_9_);
 v_snd_10_ = lean_ctor_get(v___x_8_, 1);
@@ -336,7 +336,7 @@ v___x_99_ = lean_unsigned_to_nat(0u);
 v_bs_x27_100_ = lean_array_uset(v_bs_92_, v_i_91_, v___x_99_);
 v___x_101_ = lean_box(0);
 v___x_102_ = l_Lean_Elab_realizeGlobalConstNoOverloadWithInfo(v_v_98_, v___x_101_, v___y_93_, v___y_94_);
-if (lean_obj_tag(v___x_102_) == 0)
+if (lean_ptr_tag(v___x_102_) == 0)
 {
 lean_object* v_a_103_; size_t v___x_104_; size_t v___x_105_; lean_object* v___x_106_; 
 v_a_103_ = lean_ctor_get(v___x_102_, 0);
@@ -415,7 +415,7 @@ size_t v_sz_135_; size_t v___x_136_; lean_object* v___x_137_;
 v_sz_135_ = lean_array_size(v___x_125_);
 v___x_136_ = ((size_t)0ULL);
 v___x_137_ = l___private_Init_Data_Array_Basic_0__Array_mapMUnsafe_map___at___00Lean_Elab_Tactic_Conv_evalDelta_spec__0___redArg(v_sz_135_, v___x_136_, v___x_125_, v___y_132_, v___y_133_);
-if (lean_obj_tag(v___x_137_) == 0)
+if (lean_ptr_tag(v___x_137_) == 0)
 {
 lean_object* v_a_138_; lean_object* v___f_139_; lean_object* v___x_140_; 
 v_a_138_ = lean_ctor_get(v___x_137_, 0);
@@ -424,7 +424,7 @@ lean_dec_ref_known(v___x_137_, 1);
 v___f_139_ = lean_alloc_closure((void*)(l_Lean_Elab_Tactic_Conv_evalDelta___lam__0___boxed), 2, 1);
 lean_closure_set(v___f_139_, 0, v_a_138_);
 v___x_140_ = l_Lean_Elab_Tactic_Conv_getLhs___redArg(v___y_127_, v___y_130_, v___y_131_, v___y_132_, v___y_133_);
-if (lean_obj_tag(v___x_140_) == 0)
+if (lean_ptr_tag(v___x_140_) == 0)
 {
 lean_object* v_a_141_; lean_object* v___x_142_; lean_object* v_a_143_; uint8_t v___x_144_; lean_object* v___x_145_; 
 v_a_141_ = lean_ctor_get(v___x_140_, 0);
@@ -436,7 +436,7 @@ lean_inc(v_a_143_);
 lean_dec_ref(v___x_142_);
 v___x_144_ = 0;
 v___x_145_ = l_Lean_Meta_deltaExpand(v_a_143_, v___f_139_, v___x_144_, v___y_132_, v___y_133_);
-if (lean_obj_tag(v___x_145_) == 0)
+if (lean_ptr_tag(v___x_145_) == 0)
 {
 lean_object* v_a_146_; lean_object* v___x_147_; 
 v_a_146_ = lean_ctor_get(v___x_145_, 0);

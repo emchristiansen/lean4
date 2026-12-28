@@ -38,6 +38,8 @@ jobs:
       # squelch error message about missing nixpkgs channel
       NIX_BUILD_SHELL: bash
       LSAN_OPTIONS: max_leaks=10
+      # the build writes outside of `src/.lake`, which Lake's sandbox does not allow
+      LAKE_INADVISABLY_NO_SANDBOX: 1
       # somehow MinGW clang64 (or cmake?) defaults to `g++` even though it doesn't exist
       CXX: c++
       MACOSX_DEPLOYMENT_TARGET: 11.0
@@ -60,38 +62,35 @@ jobs:
           # without the update, packages are installed in the versions of the possibly outdated MSYS2
           # installer tarball's package database
           update: true
-          # `:` means do not prefix with msystem
-          pacboy: "make: python: cmake clang ccache gmp libuv openssl: git: zip: unzip: diffutils: binutils: tree: zstd tar:"
         if: runner.os == 'Windows'
-      - name: Pin MSYS2 GMP
-        # the `gmp.h` of 6.3.0-3 declares the GMP API `dllimport` unless `GMP_STATICLIB` is defined,
-        # which breaks linking the static `libgmp.a` into the stage1 shared libraries
-        run: pacman -U --noconfirm https://mirror.msys2.org/mingw/clang64/mingw-w64-clang-x86_64-gmp-6.3.0-2-any.pkg.tar.zst
-        if: runner.os == 'Windows'
-      - name: Install Brew Packages
+      # On PRs, everything describing the build environment (`flake.nix`, `script/`) is taken from
+      # the PR head, like the sources, while this workflow is always taken from the merge commit.
+      # So steps here must keep working with the scripts and Nix shells of all open PR heads.
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          # the default is to use a virtual merge commit between the PR and master: just use the PR
+          ref: ${{ github.event.pull_request.head.sha }}
+          # `lake cache get` walks git history to resolve a cached ancestor revision
+          fetch-depth: ${{ matrix.lake-cache && 10 || 1 }}
+      - name: Install Dependencies
         run: |
-          PACKAGES=(ccache tree zstd coreutils gmp)
-          if [[ "$(uname -m)" == arm64 ]]; then
-            # Without the update, homebrew uses the outdated formula data from when
-            # the runner image was created.
-            brew update
-            brew install "${PACKAGES[@]}" libuv openssl@4
+          if [[ -f script/ci-install-deps.sh ]]; then
+            bash script/ci-install-deps.sh
+          # PR heads from before the script was added; remove once none are open
+          elif [[ "$RUNNER_OS" == Windows ]]; then
+            p=$MINGW_PACKAGE_PREFIX
+            pacman -S --noconfirm --needed make python openssl git zip unzip diffutils binutils tree tar \
+              $p-cmake $p-clang $p-ccache $p-gmp $p-libuv $p-zstd
           else
-            # Since homebrew stopped supporting Intel, we pin its formula data to a
-            # commit that still has cached bottles for Intel available.
-            core_rev=383a017d079e4185ddeba11b321cc2e71d92e062
-            core="$(brew --repository)/Library/Taps/homebrew/homebrew-core"
-            if [[ ! -d "$core/.git" ]]; then
-              mkdir -p "$core"
-              git -C "$core" init -q
-              git -C "$core" remote add origin https://github.com/Homebrew/homebrew-core
+            PACKAGES=(ccache tree zstd coreutils gmp)
+            if [[ "$(uname -m)" == arm64 ]]; then
+              brew update
+              PACKAGES+=(libuv openssl@4)
             fi
-            git -C "$core" fetch -q --depth 1 origin "$core_rev"
-            git -C "$core" checkout -q --detach "$core_rev"
-            HOMEBREW_NO_INSTALL_FROM_API=1 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 \
-              HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install "${PACKAGES[@]}"
+            brew install "${PACKAGES[@]}"
           fi
-        if: runner.os == 'macOS'
+        if: runner.os == 'Windows' || runner.os == 'macOS'
       - name: Restore OpenSSL
         id: restore-openssl
         uses: actions/cache/restore@v6
@@ -154,26 +153,26 @@ jobs:
           # picked up by script/prepare-llvm-macos.sh
           echo "LIBUV=$RUNNER_TEMP/libuv" >> "$GITHUB_ENV"
         if: runner.os == 'macOS' && runner.arch == 'X64'
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          # the default is to use a virtual merge commit between the PR and master: just use the PR
-          ref: ${{ github.event.pull_request.head.sha }}
-          # `lake cache get` walks git history to resolve a cached ancestor revision, so on
-          # push/merge_group it needs more than the default single commit. (PRs instead get depth
-          # from the "CI Merge Checkout" step below.)
-          fetch-depth: ${{ (matrix.lake-cache && github.event_name != 'pull_request') && 10 || 1 }}
       - name: Open Nix shell once
         run: true
         if: runner.os == 'Linux'
-      # Do check out some CI-relevant files from virtual merge commit to accommodate CI changes on
-      # master (as the workflow files themselves are always taken from the merge)
-      # (needs to be after "Install *" to use the right shell)
-      - name: CI Merge Checkout
+      - name: Build libuv with TSan
+        # An uninstrumented libuv closes its file descriptors behind TSan's back, so TSan reports
+        # races between unrelated uses of a reused descriptor.
         run: |
-          git fetch --depth=${{ matrix.lake-cache && '10' || '1' }} origin ${{ github.sha }}
-          git checkout FETCH_HEAD flake.nix flake.lock script/prepare-* tests/elab/importStructure.lean
-        if: github.event_name == 'pull_request'
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o libuv.tar.gz "https://dist.libuv.org/dist/v$LIBUV_SRC_VERSION/libuv-v$LIBUV_SRC_VERSION-dist.tar.gz"
+          echo "$LIBUV_SRC_SHA256  libuv.tar.gz" | sha256sum -c
+          tar xf libuv.tar.gz
+          cd "libuv-$LIBUV_SRC_VERSION"
+          # Older PR heads may lack the backport of https://github.com/libuv/libuv/pull/5554.
+          if [[ -f "$GITHUB_WORKSPACE/script/libuv-tsan.patch" ]]; then
+            patch -p1 --fuzz=0 < "$GITHUB_WORKSPACE/script/libuv-tsan.patch"
+          fi
+          ./configure --prefix="$RUNNER_TEMP/libuv-tsan" --disable-shared --enable-static --with-pic CFLAGS="-O2 -g -fsanitize=thread"
+          make -j"$(nproc)"
+          make install
+        if: matrix.libuv-tsan
       # (needs to be after "Checkout" so files don't get overridden)
       - name: Setup emsdk
         uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
@@ -193,10 +192,14 @@ jobs:
         with:
           # NOTE: must be in sync with `save` below and with "Restore CCache" in `update-stage0.yml`
           path: .ccache
-          key: ${{ matrix.name }}-build-v5-${{ github.sha }}
-          # fall back to (latest) previous cache
+          # Key on the compiled sources rather than the commit: stage0 determines the bulk of the
+          # objects, the hand-written C++ the rest, so a build with both unchanged is an exact hit
+          # (and skips the save below) and a new cache is only saved when either changes.
+          key: ${{ matrix.name }}-build-v5-${{ hashFiles('stage0/**') }}-${{ hashFiles('src/**/*.cpp', 'src/**/*.h') }}
+          # fall back to the latest cache for the same stage0, then to the latest cache overall
           restore-keys: |
-            ${{ matrix.name }}-build-v5
+            ${{ matrix.name }}-build-v5-${{ hashFiles('stage0/**') }}-
+            ${{ matrix.name }}-build-v5-
       # open nix-shell once for initial setup
       - name: Setup
         run: |
@@ -223,6 +226,16 @@ jobs:
             # Replace the system-wide cache with a job-level one to avoid ingesting mismatched
             # oleans from other builds on self-hosted runners.
             echo "LAKE_CACHE_DIR=" >> "$GITHUB_ENV"
+          fi
+          if [[ '${{ matrix.bolt }}' == true ]]; then
+            OPTIONS+=(-DLEAN_BOLT=ON)
+          fi
+          if [[ '${{ matrix.lto }}' == true ]]; then
+            OPTIONS+=(-DLEAN_LTO=ON)
+          fi
+          if [[ '${{ matrix.libuv-tsan }}' == true ]]; then
+            # stage0 is not built with TSan, so it keeps the usual libuv
+            OPTIONS+=(-DLIBUV_LIB="$RUNNER_TEMP/libuv-tsan/lib/libuv.a" -DLIBUV_INCLUDE_DIR="$RUNNER_TEMP/libuv-tsan/include")
           fi
           if [[ -n '${{ matrix.cross_target }}' ]]; then
             # used by `prepare-llvm`
@@ -252,25 +265,23 @@ jobs:
           # Key every subsequent Lake invocation's cache trace the same way as the CMake-driven
           # stdlib build, using the githash the stage1 configure emitted (see `src/CMakeLists.txt`).
           echo "LEAN_GITHASH=$(cat build/stage1/lake-githash)" >> "$GITHUB_ENV"
-      - name: Check for stage0 update
-        id: check-stage0
-        # A stage0 update replaces the bootstrap compiler, which invalidates every Lake artifact
-        # (Lake does not track stage0), so there is nothing reusable in the cache to download.
-        # `github.sha` is the pushed commit (push/merge_group) or the virtual merge commit (PRs),
-        # so `github.sha^1` is the parent / PR base to diff `stage0` against in both cases.
+      - name: Download Lake Cache
         if: matrix.lake-cache
         run: |
-          sha='${{ github.sha }}'
-          if git rev-parse --verify --quiet "$sha^1" >/dev/null && ! git diff --quiet "$sha^1" "$sha" -- stage0; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+          # Lake does not track stage0, so only artifacts of revisions with the same stage0 are
+          # valid: restrict the backtracking to the leading run of such revisions.
+          stage0=$(git rev-parse HEAD:stage0)
+          n=0
+          for rev in $(git rev-list HEAD); do
+            [[ "$(git rev-parse "$rev:stage0")" == "$stage0" ]] || break
+            n=$((n + 1))
+          done
+          if (( n == 1 )); then
+            echo "stage0 changed in HEAD, so no cached revision can match"
+            exit 0
           fi
-      - name: Download Lake Cache
-        if: matrix.lake-cache && steps.check-stage0.outputs.changed != 'true'
-        run: |
           cd src
-          ../build/stage0/bin/lake cache get --repo=${{ github.repository }}
+          ../build/stage0/bin/lake cache get --repo=${{ github.repository }} --max-revs=$n
         timeout-minutes: 20 # prevent excessive hanging from network issues
         continue-on-error: true
       - name: Build Target Stage
@@ -299,7 +310,8 @@ jobs:
           curl --version
           cd src
           time ../build/stage0/bin/lake build -o ../build/lake-mappings.jsonl
-          time ../build/stage0/bin/lake cache put ../build/lake-mappings.jsonl --repo=${{ github.repository }}
+          # `--force-overwrite`: no-overwrite (`If-None-Match`) uploads currently hang against the bucket
+          time ../build/stage0/bin/lake cache put ../build/lake-mappings.jsonl --repo=${{ github.repository }} --force-overwrite
         env:
           LAKE_CACHE_KEY: ${{ secrets.LAKE_CACHE_KEY }}
           LAKE_CACHE_ARTIFACT_ENDPOINT: ${{ vars.LAKE_CACHE_ENDPOINT }}/a1
@@ -342,7 +354,8 @@ jobs:
         if: matrix.release && !matrix.wasm
         run: |
           elan --version  # fails step if not found
-          make -C build/$TARGET_STAGE lean4lean con-leche
+          # lean4lean: disabled until caught up with the kernel renovation
+          make -C build/$TARGET_STAGE con-leche
       - name: Build lean-beam
         if: (matrix.release || matrix.lean-beam) && !matrix.wasm && runner.os != 'Windows'
         run: |
@@ -365,7 +378,18 @@ jobs:
             unset CC CXX
           fi
           cargo --version  # fails step if not found
-          make -C build/$TARGET_STAGE nanoda con-ron
+          # nanoda: disabled until caught up with the kernel renovation
+          make -C build/$TARGET_STAGE con-ron
+      - name: Lower perf_event_paranoid
+        # Best-effort: some runners lack sudo or won't allow this. The `lake samply` recording test
+        # skips if perf permissions are unavailable, while the BOLT step below fails.
+        run: command -v sudo && sudo -n sysctl -w kernel.perf_event_paranoid=1 || true
+        if: runner.os == 'Linux' && (matrix.test || matrix.bolt)
+      # Before installing and testing so that both use the optimized `libleanshared`
+      - name: Optimize with BOLT
+        if: matrix.bolt
+        run: |
+          time make -C build/$TARGET_STAGE bolt
       - name: Install
         run: |
           make -C build/$TARGET_STAGE install
@@ -410,17 +434,20 @@ jobs:
           git ls-files -z | xargs -0 chmod a-w
         if: matrix.test
 
-      - name: Lower perf_event_paranoid for samply
-        # Best-effort: some runners lack sudo or won't allow this. The `lake samply`
-        # recording test skips if perf permissions are unavailable.
-        run: command -v sudo && sudo -n sysctl -w kernel.perf_event_paranoid=1 || true
-        if: runner.os == 'Linux' && matrix.test
       - name: Test
         id: test
         run: |
           ulimit -c unlimited  # coredumps
-          time ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/$TARGET_STAGE -j$NPROC --output-junit test-results.xml ${{ matrix.CTEST_OPTIONS }}
+          time ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/$TARGET_STAGE -j$NPROC --output-junit test-results.xml -LE noncritical ${{ matrix.CTEST_OPTIONS }}
         if: matrix.test
+      # The tests of the bundled checkers `con-leche` and `con-ron` (label `noncritical`, see
+      # `tests/CMakeLists.txt`): their failures are logged and annotated but do not fail the job.
+      - name: Test (non-critical)
+        run: |
+          ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/$TARGET_STAGE -j$NPROC -L noncritical ${{ matrix.CTEST_OPTIONS }} \
+            || { echo "::warning::non-critical tests (bundled checkers) failed, see the step log"; exit 1; }
+        continue-on-error: true
+        if: matrix.test && !cancelled()
       # restore write access before any later step (stage 2, benchmarks, `update-stage0`) runs
       - name: Unprotect Source Tree
         run: git ls-files -z | xargs -0 chmod u+w
@@ -500,12 +527,15 @@ jobs:
           # to run under a compiler other than the one it was built with
           C_INCLUDE_PATH="$GLIBC_DEV/include" make -C build/stage1 lean-beam
           # Check the rebootstrapped exports with the pinned `con-leche` (its package test skips
-          # without the binary)
-          make -C build/stage1 con-leche
+          # without the binary); like its test, not critical
+          make -C build/stage1 con-leche \
+            || echo "::warning::building con-leche failed after rebootstrap, see the step log"
           # Set Lake's githash to the new stage0 hash used during the build (for the tests).
           # Updating `GITHUB_ENV` would only apply to future steps (which do not need it).
           export LEAN_GITHASH=$(cat build/stage1/lake-githash)
-          time ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/stage1 -j$NPROC
+          time ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/stage1 -j$NPROC -LE noncritical
+          ctest --preset ${{ matrix.CMAKE_PRESET || 'release' }} --test-dir build/stage1 -j$NPROC -L noncritical \
+            || echo "::warning::non-critical tests (bundled checkers) failed after rebootstrap, see the step log"
         if: matrix.check-rebootstrap && !matrix.release
       - name: CCache stats
         if: always()

@@ -109,6 +109,56 @@ scoped instance instCompleteLatticeProp : CompleteLattice Prop where
 end Std.Internal.Order
 
 /-!
+## Lattices of a given order
+
+`CompleteLattice.OrderEq α` relates a partial order and a complete lattice on `α` that are given as
+separate instances. The instances cover a lattice with its own order, `Prop`, `Unit`, functions
+and pairs.
+-/
+
+namespace Lean.Order
+
+/-- The order of the complete lattice `l` on `α` is the partial order `o`. -/
+class CompleteLattice.OrderEq (α : Sort u) [o : PartialOrder α] [l : CompleteLattice α] : Prop where
+  /-- The order of the lattice is the given order. -/
+  toPartialOrder_eq : l.toPartialOrder = o
+
+instance {α : Sort u} [l : CompleteLattice α] : @CompleteLattice.OrderEq α l.toPartialOrder l :=
+  ⟨rfl⟩
+
+instance {σ : Sort v} {β : σ → Sort u} [∀ s, PartialOrder (β s)] [∀ s, CompleteLattice (β s)]
+    [h : ∀ s, CompleteLattice.OrderEq (β s)] : CompleteLattice.OrderEq (∀ s, β s) where
+  toPartialOrder_eq := congrArg (@instOrderPi σ β) (funext fun s => (h s).toPartialOrder_eq)
+
+instance {α : Type u} {β : Type v} [oα : PartialOrder α] [oβ : PartialOrder β]
+    [CompleteLattice α] [CompleteLattice β] [hα : CompleteLattice.OrderEq α]
+    [hβ : CompleteLattice.OrderEq β] : CompleteLattice.OrderEq (α × β) where
+  toPartialOrder_eq := by
+    obtain ⟨h₁⟩ := hα
+    obtain ⟨h₂⟩ := hβ
+    subst h₁ h₂
+    rfl
+
+instance {α : Sort u} {β : Sort v} [oα : PartialOrder α] [oβ : PartialOrder β]
+    [CompleteLattice α] [CompleteLattice β] [hα : CompleteLattice.OrderEq α]
+    [hβ : CompleteLattice.OrderEq β] : CompleteLattice.OrderEq (α ×' β) where
+  toPartialOrder_eq := by
+    obtain ⟨h₁⟩ := hα
+    obtain ⟨h₂⟩ := hβ
+    subst h₁ h₂
+    rfl
+
+instance : CompleteLattice.OrderEq Unit := ⟨rfl⟩
+
+end Lean.Order
+
+namespace Std.Internal.Order
+
+scoped instance : Lean.Order.CompleteLattice.OrderEq Prop := ⟨rfl⟩
+
+end Std.Internal.Order
+
+/-!
 ## Embedding of propositions
 
 `⌜p⌝` embeds a proposition `p` into an assertion lattice as `⊤` if `p` holds and `⊥` otherwise.
@@ -135,10 +185,10 @@ conjunction.
 
 section
 
-variable {α : Type u} [CompleteLattice α]
+variable {α : Type u} {β : Type v} [CompleteLattice α] [CompleteLattice β]
 
 /--
-`f : α → α` *preserves suprema* if it distributes over arbitrary suprema:
+`f : α → β` *preserves suprema* if it distributes over arbitrary suprema:
 `f (sup s) = sup { f x | x ∈ s }`. Equivalently `f` is a lower adjoint, so it has an upper adjoint
 `PreservesSup.upperAdjoint f`.
 
@@ -147,7 +197,8 @@ A frame operator acts by a supremum-preserving map for each resource `r`: the la
 or a cost combinator `(costConj r)` for a counter resource. The upper adjoint is the corresponding
 implication: Heyting `⇨` for the meet, a magic wand for separating conjunction.
 -/
-class PreservesSup {α : Type u} [CompleteLattice α] (f : α → α) : Prop where
+class PreservesSup {α : Type u} {β : Type v} [CompleteLattice α] [CompleteLattice β] (f : α → β) :
+    Prop where
   /-- `f` preserves joins. -/
   map_sup (s : α → Prop) :
     f (CompleteLattice.sup s) = CompleteLattice.sup (fun y => ∃ x, s x ∧ y = f x)
@@ -156,11 +207,11 @@ namespace PreservesSup
 
 /-- The upper adjoint of `f`: the join of all `x` with `f x ⊑ b`. For `f = (a ⊓ ·)` this is Heyting
 implication `a ⇨ ·`. -/
-noncomputable def upperAdjoint (f : α → α) (b : α) : α := CompleteLattice.sup (fun x => f x ⊑ b)
+noncomputable def upperAdjoint (f : α → β) (b : β) : α := CompleteLattice.sup (fun x => f x ⊑ b)
 
 /-- Unit, free from the definition of `upperAdjoint`: `f x ⊑ b → x ⊑ upperAdjoint f b`. Needs only
 `CompleteLattice`. -/
-theorem le_upperAdjoint (f : α → α) {b x : α} (h : f x ⊑ b) : x ⊑ upperAdjoint f b :=
+theorem le_upperAdjoint (f : α → β) {b : β} {x : α} (h : f x ⊑ b) : x ⊑ upperAdjoint f b :=
   le_sup (c := fun x : α => f x ⊑ b) h
 
 end PreservesSup

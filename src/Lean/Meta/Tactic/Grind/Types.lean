@@ -129,6 +129,7 @@ Assumes `e` has no assigned metavariables.
 def isInterpreted (e : Expr) : MetaM Bool := do
   if e.isTrue || e.isFalse then return true
   if let .lit (.strVal _) := e then return true
+  if let .lit (.byteArrayVal _) := e then return true
   if e.consumeMData.isRawNatLit then return true
   match_expr e with
   | OfNat.ofNat type n _ =>
@@ -290,6 +291,13 @@ structure Context where
   identity     : Name
   /-- Ids of the solver extensions that `config` enables, see `SolverExtension.enabled`. -/
   activeSolvers : Array Nat
+  /--
+  `true` if `config.filterFacts` is set and all active solvers implement a relevance check.
+  See `SolverExtension.isRelevantAtom?`.
+  -/
+  filterFacts : Bool := false
+  /-- Symbols of the active E-matching theorems. Facts containing them are relevant. -/
+  relevantSymbols : NameSet := {}
   /--
   If `anchorRefs? := some anchorRefs`, then only local instances and case-splits in `anchorRefs`
   are considered.
@@ -947,9 +955,10 @@ instance : BEq (CongrKey enodeMap) where
 abbrev CongrTable (enodeMap : ENodeMap) := PHashSet (CongrKey enodeMap)
 
 /-
-**Note**: If inserting elements in a `ParentSet` becomes a performance bottleneck,
-we can add an extra field `Std.HashSet ExprPtr` for detecting whether the `ParentSet` already
-contains an element or not.
+**Note**: A `ParentSet` stores its elements in a list, and uses the set `elemSet` only to detect
+whether an element has already been inserted. The elements are hash-consed, so the set uses
+pointer equality. A function symbol is a child of every application of it, and may have thousands
+of parents.
 
 **Note**: We used to implement `ParentSet`s as
 ```abbrev ParentSet := Std.TreeSet Expr Expr.quickComp```
@@ -969,10 +978,15 @@ free variable IDs, which in turn affects the result of Expr.comp :(
 -/
 structure ParentSet where
   parents : List Expr := []
+  /-- The elements of `parents`. -/
+  elemSet : PHashSet ExprPtr := {}
   deriving Inhabited
 
 def ParentSet.insert (ps : ParentSet) (p : Expr) : ParentSet :=
-  { ps with parents := ps.parents.insert p }
+  if ps.elemSet.contains { expr := p } then
+    ps
+  else
+    { parents := p :: ps.parents, elemSet := ps.elemSet.insert { expr := p } }
 
 def ParentSet.isEmpty (ps : ParentSet) : Bool :=
   ps.parents.isEmpty
@@ -1222,6 +1236,30 @@ structure Injective.State where
   fns  : PHashMap ExprPtr InjectiveInfo := {}
   deriving Inhabited
 
+namespace Relevance
+
+/--
+A fact skipped by the relevance filter (see `Grind.Config.filterFacts`). It is asserted as soon as
+one of its `keys` becomes a key of a relevant fact.
+-/
+structure SkippedFact where
+  proof      : Expr
+  prop       : Expr
+  generation : Nat
+  /-- Atoms of the propositional skeleton of `prop`. -/
+  atoms      : Array Expr
+  /-- The atoms without loose bound variables, and the free variables that are sides of equalities. -/
+  keys       : Array Expr
+  deriving Inhabited
+
+structure State where
+  /-- Atoms of the relevant facts and the free variables occurring in them. -/
+  keys    : PHashSet Expr := {}
+  skipped : List SkippedFact := []
+  deriving Inhabited
+
+end Relevance
+
 /--
 The `grind` state for a goal, excluding the metavariable.
 
@@ -1267,6 +1305,8 @@ structure GoalState where
   facts        : PArray Expr := {}
   /-- Cached extensionality theorems for types. -/
   extThms      : PHashMap ExprPtr (Array Ext.ExtTheorem) := {}
+  /-- Number of extensionality theorem instances generated so far. See `Grind.Config.extInstances`. -/
+  numExtInstances : Nat := 0
   /-- State of the E-matching module. -/
   ematch       : EMatch.State
   /-- State of the injective function procedure. -/
@@ -1291,6 +1331,8 @@ structure GoalState where
   -/
   introBase    : UInt64 := 0
   numIntros    : Nat := 0
+  /-- State of the relevance filter, see `Grind.Config.filterFacts`. -/
+  relevance    : Relevance.State := {}
   deriving Inhabited
 
 /--
@@ -1677,6 +1719,10 @@ def getNumTheoremInstances : GoalM Nat := do
 def checkMaxInstancesExceeded : GoalM Bool := do
   return (← get).ematch.numInstances >= (← getConfig).instances
 
+/-- Returns `true` if the maximum number of extensionality theorem instances has been reached. -/
+def checkMaxExtInstancesExceeded : GoalM Bool := do
+  return (← get).numExtInstances >= (← getConfig).extInstances
+
 /-- Returns `true` if the maximum number of branches has been reached. -/
 def checkMaxCaseSplit : GoalM Bool := do
   return (← getThe State).numBranches >= (← getConfig).branches
@@ -2006,7 +2052,6 @@ partial def getCongrRoot (e : Expr) : GoalM Expr := do
 def isInconsistent : GoalM Bool :=
   return (← get).inconsistent
 
-set_option compiler.ignoreBorrowAnnotation true in
 /--
 Returns a proof that `a = b`.
 It assumes `a` and `b` are in the same equivalence class, and have the same type.
@@ -2015,7 +2060,6 @@ It assumes `a` and `b` are in the same equivalence class, and have the same type
 @[extern "lean_grind_mk_eq_proof"]
 opaque mkEqProof (a b : Expr) : GoalM Expr
 
-set_option compiler.ignoreBorrowAnnotation true in
 /--
 Returns a proof that `a ≍ b`.
 It assumes `a` and `b` are in the same equivalence class.
@@ -2025,17 +2069,14 @@ It assumes `a` and `b` are in the same equivalence class.
 opaque mkHEqProof (a b : Expr) : GoalM Expr
 
 -- Forward definition
-set_option compiler.ignoreBorrowAnnotation true in
 @[extern "lean_grind_process_to_do"]
 opaque processToDo : GoalM Unit
 
 -- Forward definition
-set_option compiler.ignoreBorrowAnnotation true in
 @[extern "lean_grind_internalize"]
 opaque internalize (e : Expr) (generation : Nat) (parent? : Option Expr := none) : GoalM Unit
 
 -- Forward definition
-set_option compiler.ignoreBorrowAnnotation true in
 @[extern "lean_grind_preprocess"]
 opaque preprocess : Expr → GoalM Simp.Result
 
@@ -2445,6 +2486,12 @@ structure SolverExtension (σ : Type) where private mk ::
   action      : Action
   check       : GoalM Bool -- **TODO**: Consider deleting `check` in the future.
   checkInv    : GoalM Unit
+  /--
+  Returns `true` if the solver processes the given atomic proposition (e.g., `a ≤ b`), which has
+  not been normalized yet. `none` if the solver does not implement the check; then `filterFacts`
+  is disabled whenever the solver is enabled. See `Grind.Config.filterFacts`.
+  -/
+  isRelevantAtom? : Option (Expr → GoalM Bool)
   deriving Inhabited
 
 private builtin_initialize solverExtensionsRef : IO.Ref (Array (SolverExtension SolverExtensionState)) ← IO.mkRef #[]
@@ -2469,6 +2516,7 @@ def registerSolverExtension {σ : Type} (mkInitial : IO σ) : IO (SolverExtensio
     check := fun _ _ => return false
     checkInv := fun _ _ => return ()
     mbtc := fun _ _ => return false
+    isRelevantAtom? := none
   }
   solverExtensionsRef.modify fun exts => exts.push (unsafe unsafeCast ext)
   return ext
@@ -2487,19 +2535,25 @@ def SolverExtension.setMethods (ext : SolverExtension σ)
     (action      : Action := Action.notApplicable)
     (check       : GoalM Bool := return false)
     (checkInv    : GoalM Unit := return ())
+    (isRelevantAtom? : Option (Expr → GoalM Bool) := none)
     : IO Unit := do
   unless (← initializing) do
     throw (IO.userError "failed to register `grind` solver, extensions can only be registered during initialization")
   unless ext.id < (← solverExtensionsRef.get).size do
     throw (IO.userError "failed to register `grind` solver methods, invalid solver id")
   solverExtensionsRef.modify fun exts => exts.modify ext.id fun s => { s with
-    enabled, internalize, newEq, newDiseq, mbtc, action, check, checkInv
+    enabled, internalize, newEq, newDiseq, mbtc, action, check, checkInv, isRelevantAtom?
   }
 
 /-- Returns initial state for registered solvers. -/
 def Solvers.mkInitialStates : IO (Array SolverExtensionState) := do
   let exts ← solverExtensionsRef.get
   exts.mapM fun ext => ext.mkInitial
+
+/-- Returns `true` if all solver extensions in `ids` implement `isRelevantAtom?`. -/
+def Solvers.haveRelevanceChecks (ids : Array Nat) : IO Bool := do
+  let exts ← solverExtensionsRef.get
+  return ids.all fun id => exts[id]!.isRelevantAtom?.isSome
 
 /-- Returns the ids of the solver extensions that `config` enables. -/
 def Solvers.activeIds (config : Grind.Config) : IO (Array Nat) := do
@@ -2530,6 +2584,17 @@ def Solvers.internalize (e : Expr) (parent? : Option Expr) : GoalM Unit := do
   let exts ← solverExtensionsRef.get
   for id in (← readThe Context).activeSolvers do
     exts[id]!.internalize e parent?
+
+/--
+Returns `true` if an active solver processes the atomic proposition `e`.
+See `SolverExtension.isRelevantAtom?`.
+-/
+def Solvers.isRelevantAtom (e : Expr) : GoalM Bool := do
+  let exts ← solverExtensionsRef.get
+  for id in (← readThe Context).activeSolvers do
+    if let some check := exts[id]!.isRelevantAtom? then
+      if (← check e) then return true
+  return false
 
 /-- Checks invariants of all active solvers. -/
 def Solvers.checkInvariants : GoalM Unit := do

@@ -110,7 +110,10 @@ def addImportedInstanceEntry (d : Instances) (e : InstanceEntry) : Instances :=
   | none   => { d with discrTree := d.discrTree.insertKeyValue e.keys e }
 
 def addInstanceEntry (d : Instances) (e : InstanceEntry) : Instances :=
-  addImportedInstanceEntry (d.logChange e.keyClass (.add e.val e.priority e.synthOrder)) e
+  let d := d.logChange e.keyClass (.add e.val e.priority e.synthOrder)
+  match e.globalName? with
+  | some n => { d with discrTree := d.discrTree.insertKeyValuePersistent e.keys e, instanceNames := d.instanceNames.insert n e, erased := d.erased.erase n }
+  | none   => { d with discrTree := d.discrTree.insertKeyValuePersistent e.keys e }
 
 def Instances.eraseCore (d : Instances) (declName : Name) : Instances :=
   let d := match d.instanceNames.find? declName with
@@ -398,7 +401,7 @@ However, this was not a robust solution because:
 
 - We have auxiliary declarations used to construct instances manually, such as:
   ```
-  def lt_wfRel : WellFoundedRelation Nat
+  def wellFoundedRelation : WellFoundedRelation Nat
   ```
   `isInstance` also returns `false` for this kind of declaration.
 
@@ -493,7 +496,7 @@ builtin_initialize defaultInstanceExtension : SimplePersistentEnvExtension Defau
     addImportedFn := fun es => (mkStateFromImportedEntries addDefaultInstanceEntry {} es)
     exportEntriesFnEx? := some fun env _ entries =>
       let all := entries.toArray
-      let exported := all.filter ((env.setExporting true).contains (skipRealize := false) ·.instanceName)
+      let exported := all.filter ((env.setExporting true).contains ·.instanceName)
       { exported, server := exported, «private» := all }
   }
 

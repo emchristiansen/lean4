@@ -1,6 +1,6 @@
 // Lean compiler output
 // Module: Std.Internal.Order.PredTrans
-// Imports: public import Std.Internal.Order.Basic
+// Imports: public import Std.Internal.Order.Basic public import Std.Internal.Order.Product
 #include <lean/lean.h>
 #if defined(__clang__)
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -659,7 +659,7 @@ return v___f_280_;
 LEAN_EXPORT lean_object* l_Lean_Order_pushExcept___redArg(lean_object* v_post_281_, lean_object* v_eposts_282_, lean_object* v_x_283_){
 _start:
 {
-if (lean_obj_tag(v_x_283_) == 0)
+if (lean_ptr_tag(v_x_283_) == 0)
 {
 lean_object* v_a_284_; lean_object* v___x_285_; 
 lean_dec(v_post_281_);
@@ -692,15 +692,7 @@ return v___x_294_;
 LEAN_EXPORT lean_object* l_Lean_Order_pushOption___redArg(lean_object* v_post_295_, lean_object* v_eposts_296_, lean_object* v_x_297_){
 _start:
 {
-if (lean_obj_tag(v_x_297_) == 0)
-{
-lean_object* v___x_298_; lean_object* v___x_299_; 
-lean_dec(v_post_295_);
-v___x_298_ = lean_box(0);
-v___x_299_ = lean_apply_1(v_eposts_296_, v___x_298_);
-return v___x_299_;
-}
-else
+if (!lean_is_scalar(v_x_297_))
 {
 lean_object* v_val_300_; lean_object* v___x_301_; 
 lean_dec(v_eposts_296_);
@@ -709,6 +701,14 @@ lean_inc(v_val_300_);
 lean_dec_ref_known(v_x_297_, 1);
 v___x_301_ = lean_apply_1(v_post_295_, v_val_300_);
 return v___x_301_;
+}
+else
+{
+lean_object* v___x_298_; lean_object* v___x_299_; 
+lean_dec(v_post_295_);
+v___x_298_ = lean_box(0);
+v___x_299_ = lean_apply_1(v_eposts_296_, v___x_298_);
+return v___x_299_;
 }
 }
 }
@@ -1311,6 +1311,7 @@ return v___x_622_;
 }
 }
 lean_object* runtime_initialize_Std_Internal_Order_Basic(uint8_t builtin);
+lean_object* runtime_initialize_Std_Internal_Order_Product(uint8_t builtin);
 void lean_initialize_runtime_module();
 static bool _G_runtime_initialized = false;
 LEAN_EXPORT lean_object* runtime_initialize_Std_Internal_Order_PredTrans(uint8_t builtin) {
@@ -1319,6 +1320,9 @@ if (_G_runtime_initialized) return lean_io_result_mk_ok(lean_box(0));
 _G_runtime_initialized = true;
 lean_initialize_runtime_module();
 res = runtime_initialize_Std_Internal_Order_Basic(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = runtime_initialize_Std_Internal_Order_Product(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 return lean_io_result_mk_ok(lean_box(0));
@@ -1331,12 +1335,16 @@ _G_meta_initialized = true;
 return lean_io_result_mk_ok(lean_box(0));
 }
 lean_object* initialize_Std_Internal_Order_Basic(uint8_t builtin);
+lean_object* initialize_Std_Internal_Order_Product(uint8_t builtin);
 static bool _G_initialized = false;
 LEAN_EXPORT lean_object* initialize_Std_Internal_Order_PredTrans(uint8_t builtin) {
 lean_object * res;
 if (_G_initialized) return lean_io_result_mk_ok(lean_box(0));
 _G_initialized = true;
 res = initialize_Std_Internal_Order_Basic(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = initialize_Std_Internal_Order_Product(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = runtime_initialize_Std_Internal_Order_PredTrans(builtin);

@@ -36,7 +36,7 @@ def resTy (info : SplitInfo) : Option Expr := match info with
   -- We want to return `Type` component and fail if it depends on any of the discriminant values.
   | matcher matcherApp => do
     let motive := matcherApp.motive
-    let e : Expr ← Nat.repeat (n := matcherApp.discrInfos.size) (a := some motive) fun e =>
+    let e : Expr ← Nat.iterate (n := matcherApp.discrInfos.size) (a := some motive) fun e =>
       match e with
         | some (.lam _ _ e _) => e
         | _ => none
@@ -54,6 +54,24 @@ def altInfos (info : SplitInfo) : Array (Nat × Expr) := match info with
   | matcher matcherApp => matcherApp.altNumParams.mapIdx fun idx numParams =>
       (numParams, matcherApp.alts[idx]!)
 
+/-- The name of the constant at the head of the split application. -/
+def splitterName : SplitInfo → Name
+  | .ite .. => ``_root_.ite
+  | .dite .. => ``_root_.dite
+  | .cond .. => ``_root_.cond
+  | .matcher matcherApp => matcherApp.matcherName
+
+/-- The arguments that the split application is applied to beyond its own arity. -/
+def extraArgs : SplitInfo → Array Expr
+  | .ite e | .dite e => e.getAppArgs.extract 5 e.getAppNumArgs
+  | .cond e => e.getAppArgs.extract 4 e.getAppNumArgs
+  | .matcher matcherApp => matcherApp.remaining
+
+/-- The discriminants of a matcher, or the condition of an `ite`/`dite`/`cond`. -/
+def discriminants : SplitInfo → Array Expr
+  | .ite e | .dite e | .cond e => #[e.getArg! 1]
+  | .matcher matcherApp => matcherApp.discrs
+
 /-- The expression represented by a `SplitInfo`. -/
 def expr : SplitInfo → Expr
   | .ite e => e
@@ -68,8 +86,9 @@ Introduces fvars for all varying parts of a `SplitInfo` and provides the abstrac
 For `ite`/`dite`, introduces `c : Prop`, `dec : Decidable c`, `t : mα` (or `t : c → mα`),
 `e : mα` (or `e : ¬c → mα`).
 For `cond`, introduces `c : Bool`, `t : mα`, `e : mα`.
-For `matcher`, introduces discriminant fvars and alternative fvars, builds a non-dependent
-motive `fun _ ... _ => mα`, and adjusts matcher universe levels.
+For `matcher`, introduces parameter, discriminant and alternative fvars and universe level
+metavariables, and builds a non-dependent motive `fun _ ... _ => mα`. The abstract matcher depends
+only on the matcher's name and `mα`.
 
 The abstract `SplitInfo` satisfies `abstractInfo.expr = abstractProgram`.
 
@@ -106,30 +125,22 @@ def withAbstract {n} {α} [MonadLiftT MetaM n] [MonadControlT MetaM n] [Monad n]
     let u ← liftMetaM <| getLevel resTy
     k (.cond <| mkApp4 (mkConst ``_root_.cond [u]) resTy c t e) #[c, t, e]
   | .matcher matcherApp => do
-    -- Abstract the discriminants as a dependent telescope: a later discriminant's type may mention an earlier one.
-    let discrDecls := matcherApp.discrs.mapIdx fun i discr =>
-      ((`discr).appendIndexAfter (i+1), fun (prior : Array Expr) => liftMetaM do
-        let mut ty ← inferType discr
-        for j in *...i do
-          if matcherApp.discrs[j]!.isFVar then
-            ty := ty.replaceFVar matcherApp.discrs[j]! prior[j]!
-        return ty)
-    withLocalDeclsD discrDecls fun discrs => do
+    -- The matcher's universe levels include a `uElimPos` slot for the elimination target level, which
+    -- the abstract motive `fun _ ... _ => mα` fixes to `getLevel mα`.
+    let matcherLevels ← liftMetaM do
+      let us ← matcherApp.matcherLevels.mapM fun _ => mkFreshLevelMVar
+      match matcherApp.uElimPos? with
+        | none => pure us
+        | some pos => return us.set! pos (← getLevel resTy).normalize
+    let matcher := mkConst matcherApp.matcherName matcherLevels.toList
+    forallBoundedTelescope (← liftMetaM <| inferType matcher) matcherApp.params.size fun params ty => do
+    -- `ty` is `(motive : (discrs : _) → Sort _) → (discrs : _) → (alts : _) → motive discrs`.
     -- Non-dependent motive: fun _ ... _ => mα
-    let motive ← liftMetaM <| lambdaTelescope matcherApp.motive fun motiveArgs _ =>
+    let motive ← liftMetaM <| forallTelescope ty.bindingDomain! fun motiveArgs _ =>
       mkLambdaFVars motiveArgs resTy
-    -- The matcher's universe levels include a `uElimPos` slot for the elimination target level.
-    -- Our abstract motive `fun _ ... _ => mα` may target a different level than the original
-    -- dependent motive, so we update `matcherLevels[uElimPos]` to `getLevel mα`.
-    let matcherLevels ← match matcherApp.uElimPos? with
-      | none => pure matcherApp.matcherLevels
-      | some pos => do
-        let uElim ← liftMetaM <| getLevel resTy
-        pure <| matcherApp.matcherLevels.set! pos uElim
+    forallBoundedTelescope (ty.bindingBody!.instantiate1 motive) matcherApp.discrs.size fun discrs _ => do
     -- Build partial application to infer alt types
-    let matcherPartial := mkAppN (mkConst matcherApp.matcherName matcherLevels.toList) matcherApp.params
-    let matcherPartial := mkApp matcherPartial motive
-    let matcherPartial := mkAppN matcherPartial discrs
+    let matcherPartial := mkAppN (mkApp (mkAppN matcher params) motive) discrs
     let origAltTypes ← liftMetaM <| inferArgumentTypesN matcherApp.alts.size matcherPartial
     let altNamesTypes := origAltTypes.mapIdx fun i ty => ((`alt).appendIndexAfter (i+1), ty)
     withLocalDeclsDND altNamesTypes fun alts => do
@@ -137,12 +148,13 @@ def withAbstract {n} {α} [MonadLiftT MetaM n] [MonadControlT MetaM n] [Monad n]
     let abstractMatcherApp : MatcherApp := {
       matcherApp with
       matcherLevels := matcherLevels
+      params        := params
       discrs        := discrs
       motive        := motive
       alts          := (← liftMetaM <| alts.mapM etaExpand)
       remaining     := #[]
     }
-    k (.matcher abstractMatcherApp) (discrs ++ alts)
+    k (.matcher abstractMatcherApp) (params ++ discrs ++ alts)
 
 def splitWith
   {n} [MonadLiftT MetaM n] [MonadControlT MetaM n] [Monad n] [MonadError n] [MonadEnv n] [MonadLog n]
